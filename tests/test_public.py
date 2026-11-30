@@ -168,3 +168,31 @@ def test_publish_address_updates_or_creates_the_site_file():
     logs = []
     assert not publish_address("https://z.trycloudflare.com", "me/site", logs.append, run=FakeRun(put_rc=1))
     assert "boom" in logs[0]
+
+
+def test_embed_fallback_reads_caption_handles_and_poster(monkeypatch, tmp_path):
+    import festify.instagram as ig
+
+    raw = ("[![Image 1: gluecoasttheband](https://scontent.cdninstagram.com/v/t51.2885-19/a_n.jpg?stp=s150x150)]"
+           "(https://www.instagram.com/gluecoasttheband/?utm_source=ig_embed&ig_rid=1)"
+           "[tampa.chessclub.slc](https://www.instagram.com/tampa.chessclub.slc/?utm_source=ig_embed)\n\n"
+           "FIRST SHOW OF 2027 WITH SKIIMO, NADEZHDA AND GLUE COAST!!\nFlyer by [@nadezhdacult](https://www.instagram.com/nadezhdacult/)")
+    images = ["https://scontent.cdninstagram.com/v/t51.2885-19/a_n.jpg?stp=dst-jpg_s150x150_tt6",   # profile pic
+              "https://scontent.cdninstagram.com/v/t51.82787-15/poster_n.jpg?stp=dst-jpg_e35_tt6",  # the post
+              "https://scontent.cdninstagram.com/v/t51.82787-15/other_n.jpg?stp=dst-jpg_e35_s240x240"]  # more posts
+
+    class R:
+        def __init__(self, status=200, js=None, content=b"", ctype="image/jpeg"):
+            self.status_code, self._js, self.content, self.headers = status, js, content, {"content-type": ctype}
+        def json(self):
+            return self._js
+
+    got = []
+    monkeypatch.setattr(ig.requests, "post", lambda *a, **k: R(js={"results": [{"raw_content": raw, "images": images}]}))
+    monkeypatch.setattr(ig.requests, "get", lambda u, **k: got.append(u) or R(content=b"\xff\xd8jpg"))
+    post = ig.fetch_via_embed("https://www.instagram.com/p/DgIyeVdzVQQ/", "key")
+    assert got == [images[1]] and len(post.images) == 1
+    assert "SKIIMO" in post.caption and "http" not in post.caption
+    assert post.handles == ["gluecoasttheband", "tampa.chessclub.slc", "nadezhdacult"]
+    with pytest.raises(ig.IGFetchError):
+        ig.fetch_via_embed("https://www.instagram.com/p/DgIyeVdzVQQ/", "")   # no key: no fallback

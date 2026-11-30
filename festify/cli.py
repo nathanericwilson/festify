@@ -119,7 +119,10 @@ def make_public_playlists(url: str, *, cfg=None, cache=None, llm=None, sp=None, 
     cache = cache or Cache(cfg.cache_path)
     llm = llm or make_llm(cfg, use_claude=False)
     progress("Reading the poster…")
-    posts = collect_inputs([url], cfg.ig_username, warn=log)
+    posts = collect_inputs([url], cfg.ig_username, warn=log, tavily_key=cfg.tavily_key)
+    if not posts:
+        from .instagram import IGFetchError
+        raise IGFetchError("Instagram wouldn't give us the post")
     events = []
     for post in posts:
         events += extract_events(llm, post)
@@ -176,7 +179,7 @@ def main(argv=None):
         events = load_events(args.events_file)
     else:
         events = []
-        posts = collect_inputs(args.inputs, cfg.ig_username)
+        posts = collect_inputs(args.inputs, cfg.ig_username, tavily_key=cfg.tavily_key)
         if not posts:
             raise SystemExit("Nothing readable. Screenshots always work - pass image files or a folder.")
         for post in posts:

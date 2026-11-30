@@ -468,10 +468,61 @@ def publish_address(url: str, repo: str, log, path: str = "data/festify.json", r
     return True
 
 
+class Tunnel:
+    """Keeps a Cloudflare tunnel running: if it fails to start (e.g. Cloudflare answers 429 "too many quick
+    tunnels") or drops later, it logs why and tries again with growing waits (30 s up to 10 min)."""
+
+    WAITS = [30, 60, 120, 300, 600]
+
+    def __init__(self, cmd, log, on_url):
+        self.cmd, self.log, self.on_url = cmd, log, on_url
+        self.proc = None
+        self.stopped = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        import subprocess
+
+        fails = 0
+        while not self.stopped:
+            got_url = False
+            self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                         encoding="utf-8", errors="replace",
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            last = ""
+            for line in self.proc.stdout:
+                m = re.search(r"https://[\w-]+\.trycloudflare\.com", line)
+                if m:
+                    got_url, fails = True, 0
+                    self.on_url(m.group(0))
+                elif re.search(r"ERR|failed|error", line, re.I):
+                    last = line.strip()[:200]
+                    self.log("tunnel: " + last)
+                elif "Registered tunnel connection" in line and not got_url:
+                    got_url, fails = True, 0  # a named tunnel has no trycloudflare address to report
+                    self.log("tunnel connected")
+            self.proc.wait()
+            if self.stopped:
+                return
+            wait = self.WAITS[min(fails, len(self.WAITS) - 1)]
+            fails += 1
+            why = " (Cloudflare is limiting new free tunnels for a while)" if "429" in last else ""
+            self.log(f"! the tunnel stopped{why}; trying again in {wait // 60 or wait} {'min' if wait >= 60 else 's'}. "
+                     f"The page still works on this PC meanwhile.")
+            for _ in range(wait):
+                if self.stopped:
+                    return
+                time.sleep(1)
+
+    def terminate(self):
+        self.stopped = True
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
 def start_tunnel(log):
     """A free Cloudflare quick tunnel: a public https address (it changes each time) that forwards here.
     For a fixed address on your own domain, see README "Share it with others"."""
-    import subprocess
     import sys
     import webbrowser
 
@@ -481,26 +532,18 @@ def start_tunnel(log):
         return None
     name = os.environ.get("PUBLIC_TUNNEL_NAME", "").strip()  # a named tunnel on your own domain, once set up
     cmd = [exe, "tunnel", "run", name] if name else [exe, "tunnel", "--no-autoupdate", "--url", f"http://{HOST}:{PORT}"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                            errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
-    def watch():
-        for line in proc.stdout:
-            m = re.search(r"https://[\w-]+\.trycloudflare\.com", line)
-            if m:
-                url = m.group(0)
-                (ROOT / "logs" / "public_url.txt").write_text(url + "\n", encoding="utf-8")
-                log(f"PUBLIC ADDRESS: {url}  (share this; it changes each time festify public restarts)")
-                repo = os.environ.get("PUBLIC_SITE_REPO", "").strip()
-                if repo:
-                    threading.Thread(target=publish_address, args=(url, repo, log), daemon=True).start()
-                if "--no-browser" not in sys.argv:
-                    webbrowser.open(url)
-            elif "ERR" in line:
-                log("tunnel: " + line.strip()[:200])
-    threading.Thread(target=watch, daemon=True).start()
+    def on_url(url):
+        (ROOT / "logs" / "public_url.txt").write_text(url + "\n", encoding="utf-8")
+        log(f"PUBLIC ADDRESS: {url}  (share this; it changes each time festify public restarts)")
+        repo = os.environ.get("PUBLIC_SITE_REPO", "").strip()
+        if repo:
+            threading.Thread(target=publish_address, args=(url, repo, log), daemon=True).start()
+        if "--no-browser" not in sys.argv:
+            webbrowser.open(url)
+
     log("starting the Cloudflare tunnel…" + (f" (named tunnel '{name}')" if name else ""))
-    return proc
+    return Tunnel(cmd, log, on_url)
 
 
 if __name__ == "__main__":

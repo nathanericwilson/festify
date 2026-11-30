@@ -196,3 +196,37 @@ def test_embed_fallback_reads_caption_handles_and_poster(monkeypatch, tmp_path):
     assert post.handles == ["gluecoasttheband", "tampa.chessclub.slc", "nadezhdacult"]
     with pytest.raises(ig.IGFetchError):
         ig.fetch_via_embed("https://www.instagram.com/p/DgIyeVdzVQQ/", "")   # no key: no fallback
+
+
+def test_tunnel_retries_after_cloudflare_refuses(monkeypatch):
+    import subprocess
+    import festify.public as pub
+
+    runs = []
+
+    class P:
+        def __init__(self, cmd, **k):
+            runs.append(cmd)
+            lines = (["quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed\n"]
+                     if len(runs) == 1 else ["+ https://abc-def.trycloudflare.com +\n"])
+            self.stdout = iter(lines)
+        def wait(self):
+            return 1
+        def poll(self):
+            return 1
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(subprocess, "Popen", P)
+    monkeypatch.setattr(pub.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(pub.Tunnel, "WAITS", [1])
+    logs, urls = [], []
+    t = pub.Tunnel(["cloudflared"], logs.append, urls.append)
+    for _ in range(200):
+        if urls:
+            break
+        import time as _t
+        _t.sleep(0.01)
+    t.terminate()
+    assert urls and urls[0] == "https://abc-def.trycloudflare.com" and len(runs) >= 2
+    assert any("429" in l for l in logs) and any("limiting new free tunnels" in l for l in logs)

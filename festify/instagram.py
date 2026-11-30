@@ -28,6 +28,17 @@ class PostInput:
 
 
 def fetch_instagram(url: str, ig_username: str = "") -> PostInput:
+    """Download a post with instaloader. If the saved login fails (expired, or the account is flagged by
+    Instagram), try once more without it: public posts are readable anonymously."""
+    try:
+        return _fetch_instagram(url, ig_username)
+    except IGFetchError:
+        if not ig_username:
+            raise
+        return _fetch_instagram(url, "")
+
+
+def _fetch_instagram(url: str, ig_username: str = "") -> PostInput:
     m = IG_RE.search(url)
     if not m:
         raise IGFetchError(f"Not a recognizable Instagram post/reel URL: {url}")

@@ -3,7 +3,7 @@ name = "festify"
 version = "0.1.0"
 description = "Turn Instagram concert/festival posts into Spotify playlists"
 requires-python = ">=3.10"
-dependencies = ["spotipy", "anthropic", "instaloader", "python-dotenv", "requests", "pillow"]
+dependencies = ["spotipy", "anthropic", "instaloader>=4.16.1", "python-dotenv", "requests", "pillow"]
 
 [project.scripts]
 festify = "festify.cli:run"
